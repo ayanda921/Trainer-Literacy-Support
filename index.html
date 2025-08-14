@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Literacy Program Data Input Application</title>
+    <!-- Tailwind CSS for modern styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .table-container {
+            overflow-x: auto;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        th, td {
+            padding: 1rem;
+            text-align: left;
+            border-bottom: 1px solid #e5e7eb;
+        }
+        th {
+            background-color: #f9fafb;
+            font-weight: 600;
+            color: #4b5563;
+            text-transform: uppercase;
+        }
+        tr:nth-child(even) {
+            background-color: #f3f4f6;
+        }
+        .form-label {
+            @apply block text-gray-700 font-semibold mb-2;
+        }
+        .form-input {
+            @apply block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500;
+        }
+    </style>
+    <!-- Firebase SDK Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithCustomToken, onAuthStateChanged, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, onSnapshot, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the Canvas environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        let userId = null;
+
+        // Function to authenticate and set up listeners
+        const initApp = async () => {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Firebase authentication failed:", error);
+            }
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    userId = user.uid;
+                    document.getElementById('user-id-display').textContent = `User ID: ${userId}`;
+                    
+                    // Set up real-time listeners for all collections
+                    setupListeners();
+                } else {
+                    console.log("No user is signed in.");
+                }
+            });
+        };
+        
+        // Helper function to render a table from Firestore data with specific column order
+        const renderTable = (data, tableId, columnOrder) => {
+            const tableBody = document.querySelector(`#${tableId} tbody`);
+            tableBody.innerHTML = '';
+            data.forEach(row => {
+                const tr = document.createElement('tr');
+                columnOrder.forEach(key => {
+                    const td = document.createElement('td');
+                    td.textContent = row[key] || ''; // Use empty string if key doesn't exist
+                    tr.appendChild(td);
+                });
+                tableBody.appendChild(tr);
+            });
+        };
+
+        // Function to calculate and update dashboard metrics
+        const updateDashboard = (learnerData, teacherData) => {
+            // Calculate Average Literacy Achievement
+            const totalLiteracyAchievement = learnerData.reduce((sum, item) => sum + (parseFloat(item.actual) / parseFloat(item.target) * 100), 0);
+            const avgLiteracyAchievement = learnerData.length > 0 ? (totalLiteracyAchievement / learnerData.length).toFixed(2) : 'N/A';
+            document.getElementById('avg-literacy-achievement').textContent = `${avgLiteracyAchievement}%`;
+
+            // Calculate Average Final Score
+            const totalFinalScore = teacherData.reduce((sum, item) => sum + parseFloat(item.finalScore), 0);
+            const avgFinalScore = teacherData.length > 0 ? (totalFinalScore / teacherData.length).toFixed(2) : 'N/A';
+            document.getElementById('avg-final-score').textContent = `${avgFinalScore}%`;
+
+            // Calculate % Literacy Targets Met
+            const targetsMet = learnerData.filter(item => parseFloat(item.actual) >= parseFloat(item.target)).length;
+            const percentTargetsMet = learnerData.length > 0 ? ((targetsMet / learnerData.length) * 100).toFixed(2) : 'N/A';
+            document.getElementById('literacy-targets-met').textContent = `${percentTargetsMet}%`;
+            
+            // Calculate % Teachers Excellent (score >= 80)
+            const teachersExcellent = teacherData.filter(item => parseFloat(item.finalScore) >= 80).length;
+            const percentTeachersExcellent = teacherData.length > 0 ? ((teachersExcellent / teacherData.length) * 100).toFixed(2) : 'N/A';
+            document.getElementById('teachers-excellent').textContent = `${percentTeachersExcellent}%`;
+        };
+
+        // Function to export table data to a CSV file
+        const exportTableToCsv = (tableId, filename) => {
+            const table = document.getElementById(tableId);
+            let csv = [];
+            const rows = table.querySelectorAll('tr');
+
+            for (const row of rows) {
+                const cols = row.querySelectorAll('th, td');
+                const rowData = [];
+                for (const col of cols) {
+                    // Remove any commas that could break the CSV format
+                    let text = col.innerText.replace(/,/g, '');
+                    rowData.push(text);
+                }
+                csv.push(rowData.join(','));
+            }
+
+            // Create a Blob from the CSV string
+            const csvString = csv.join('\n');
+            const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+
+            // Create a temporary link and trigger the download
+            const link = document.createElement('a');
+            link.setAttribute('href', url);
+            link.setAttribute('download', filename);
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        };
+        // Attach export function to global scope for button onclick events
+        window.exportTableToCsv = exportTableToCsv;
+        
+        // Set up Firestore listeners
+        const setupListeners = () => {
+            // Define the desired column order for each table
+            // 'achievement' has been removed from the learner column order
+            const learnerColumnOrder = ['schoolName', 'grade', 'term', 'target', 'actual', 'status'];
+            const teacherFinalColumnOrder = ['schoolName', 'teacherName', 'planningCaps', 'prescribedResources', 'delivery', 'continuousAssessment', 'classroomEnv', 'techIntegration', 'finalScore', 'status'];
+            const gapsColumnOrder = ['schoolName', 'teacherName', 'identifiedGap', 'supportProvided', 'dateStarted', 'dateReviewed', 'preScore', 'postScore', 'improvement', 'status'];
+
+            // Listeners for all collections
+            const learnerCollection = collection(db, `artifacts/${appId}/public/data/learners`);
+            const teacherFinalCollection = collection(db, `artifacts/${appId}/public/data/teacher-final-scores`);
+            const gapsCollection = collection(db, `artifacts/${appId}/public/data/teacher-gaps`);
+
+            // Use onSnapshot for real-time updates
+            onSnapshot(learnerCollection, (snapshot) => {
+                const learnerData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                renderTable(learnerData, 'learner-table', learnerColumnOrder);
+                // Also update the dashboard with the latest data
+                onSnapshot(teacherFinalCollection, (teacherSnapshot) => {
+                    const teacherData = teacherSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    updateDashboard(learnerData, teacherData);
+                });
+            }, (error) => {
+                console.error("Error listening to learner data:", error);
+            });
+            
+            onSnapshot(teacherFinalCollection, (snapshot) => {
+                const teacherFinalData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                renderTable(teacherFinalData, 'teacher-final-table', teacherFinalColumnOrder);
+            }, (error) => {
+                console.error("Error listening to teacher final scores:", error);
+            });
+            
+            onSnapshot(gapsCollection, (snapshot) => {
+                const gapsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                renderTable(gapsData, 'gaps-table', gapsColumnOrder);
+            }, (error) => {
+                console.error("Error listening to teacher gaps:", error);
+            });
+        };
+
+        // Add event listeners for each form
+        document.getElementById('learner-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            
+            const target = parseFloat(document.getElementById('learner-target').value);
+            const actual = parseFloat(document.getElementById('learner-actual').value);
+            
+            // Calculate Status automatically
+            const status = actual >= target ? "Met Target" : "Below Target";
+
+            const newEntry = {
+                schoolName: document.getElementById('learner-school').value,
+                grade: document.getElementById('learner-grade').value,
+                term: document.getElementById('learner-term').value,
+                target: target,
+                actual: actual,
+                status: status,
+                timestamp: serverTimestamp()
+            };
+            try {
+                await addDoc(collection(db, `artifacts/${appId}/public/data/learners`), newEntry);
+                event.target.reset();
+                document.getElementById('learner-target').value = 80;
+            } catch (e) {
+                console.error("Error adding document: ", e);
+            }
+        });
+
+        document.getElementById('teacher-final-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            
+            const planningCaps = parseFloat(document.getElementById('planning-caps').value);
+            const prescribedResources = parseFloat(document.getElementById('prescribed-resources').value);
+            const delivery = parseFloat(document.getElementById('delivery').value);
+            const continuousAssessment = parseFloat(document.getElementById('continuous-assessment').value);
+            const classroomEnv = parseFloat(document.getElementById('classroom-env').value);
+            const techIntegration = parseFloat(document.getElementById('tech-integration').value);
+
+            // Calculate Final Score and Status automatically
+            const finalScore = (planningCaps * 0.2 + prescribedResources * 0.15 + delivery * 0.25 + continuousAssessment * 0.2 + classroomEnv * 0.1 + techIntegration * 0.1).toFixed(2);
+            let status = "";
+            if (finalScore >= 80) {
+                status = "Excellent";
+            } else if (finalScore >= 60) {
+                status = "Good";
+            } else {
+                status = "Needs Urgent Support";
+            }
+
+            const newEntry = {
+                schoolName: document.getElementById('teacher-school').value,
+                teacherName: document.getElementById('teacher-name').value,
+                planningCaps: planningCaps,
+                prescribedResources: prescribedResources,
+                delivery: delivery,
+                continuousAssessment: continuousAssessment,
+                classroomEnv: classroomEnv,
+                techIntegration: techIntegration,
+                finalScore: finalScore,
+                status: status,
+                timestamp: serverTimestamp()
+            };
+            try {
+                await addDoc(collection(db, `artifacts/${appId}/public/data/teacher-final-scores`), newEntry);
+                event.target.reset();
+            } catch (e) {
+                console.error("Error adding document: ", e);
+            }
+        });
+
+        document.getElementById('gaps-form').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const newEntry = {
+                schoolName: document.getElementById('gap-school-name').value,
+                teacherName: document.getElementById('gap-teacher-name').value,
+                identifiedGap: document.getElementById('identified-gap').value,
+                supportProvided: document.getElementById('support-provided').value,
+                dateStarted: document.getElementById('date-started').value,
+                dateReviewed: document.getElementById('date-reviewed').value,
+                preScore: document.getElementById('pre-score').value,
+                postScore: document.getElementById('post-score').value,
+                improvement: document.getElementById('improvement-percent').value,
+                status: document.getElementById('gap-status').value,
+                timestamp: serverTimestamp()
+            };
+            try {
+                await addDoc(collection(db, `artifacts/${appId}/public/data/teacher-gaps`), newEntry);
+                event.target.reset();
+            } catch (e) {
+                console.error("Error adding document: ", e);
+            }
+        });
+
+        // Initial app launch
+        window.onload = initApp;
+    </script>
+</head>
+<body class="bg-gray-100 p-4 sm:p-8">
+
+    <div class="max-w-7xl mx-auto space-y-12">
+        <header class="text-center">
+            <h1 class="text-4xl font-bold text-gray-900 mb-2">Literacy Program Data Input</h1>
+            <p class="text-lg text-gray-600">Enter and view key performance metrics and teacher support information.</p>
+            <p id="user-id-display" class="text-sm text-gray-500 mt-2"></p>
+        </header>
+
+        <!-- Dashboard Section -->
+        <section class="bg-white rounded-xl shadow-lg p-6 sm:p-8">
+            <h2 class="text-2xl font-bold text-gray-800 mb-6">Dashboard</h2>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 text-center">
+                <div class="bg-blue-50 rounded-xl p-6 shadow-md">
+                    <h3 class="text-lg font-semibold text-blue-800">Average Literacy Achievement (%)</h3>
+                    <p id="avg-literacy-achievement" class="text-4xl font-bold text-blue-600 mt-2">--</p>
+                </div>
+                <div class="bg-green-50 rounded-xl p-6 shadow-md">
+                    <h3 class="text-lg font-semibold text-green-800">Average Final Score (%)</h3>
+                    <p id="avg-final-score" class="text-4xl font-bold text-green-600 mt-2">--</p>
+                </div>
+                <div class="bg-yellow-50 rounded-xl p-6 shadow-md">
+                    <h3 class="text-lg font-semibold text-yellow-800">% Literacy Targets Met</h3>
+                    <p id="literacy-targets-met" class="text-4xl font-bold text-yellow-600 mt-2">--</p>
+                </div>
+                <div class="bg-purple-50 rounded-xl p-6 shadow-md">
+                    <h3 class="text-lg font-semibold text-purple-800">% Teachers Excellent</h3>
+                    <p id="teachers-excellent" class="text-4xl font-bold text-purple-600 mt-2">--</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Learner Performance Section -->
+        <section class="bg-white rounded-xl shadow-lg p-6 sm:p-8">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-bold text-gray-800">Learner Performance</h2>
+                <button onclick="exportTableToCsv('learner-table', 'learner_performance.csv')" class="bg-green-600 text-white px-4 py-2 rounded-md shadow-md hover:bg-green-700 transition duration-300 ease-in-out">Export to Excel</button>
+            </div>
+            <form id="learner-form" class="space-y-4 mb-8">
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                        <label for="learner-school" class="form-label">School Name</label>
+                        <select id="learner-school" class="form-input" required>
+                            <option value="">Select a School</option>
+                            <option value="Simuyembiwa Primary School">Simuyembiwa Primary School</option>
+                            <option value="Sizani Primary School">Sizani Primary School</option>
+                            <option value="Mantwani Primary School">Mantwani Primary School</option>
+                            <option value="Gijamphezeni Primary School">Gijamphezeni Primary School</option>
+                            <option value="Prince SJ Primary School">Prince SJ Primary School</option>
+                            <option value="Mathethe Primary School">Mathethe Primary School</option>
+                            <option value="Sakhe Primary School">Sakhe Primary School</option>
+                            <option value="Mpumelelo Primary School">Mpumelelo Primary School</option>
+                            <option value="Sidingulwazi Primary School">Sidingulwazi Primary School</option>
+                            <option value="SS Mshayisa Primary School">SS Mshayisa Primary School</option>
+                            <option value="PE Maziya Primary School">PE Maziya Primary School</option>
+                            <option value="Sasolia Primary School">Sasolia Primary School</option>
+                            <option value="Vukuzithathe Primary School">Vukuzithathe Primary School</option>
+                            <option value="Thorisong Primary School">Thorisong Primary School</option>
+                            <option value="Roodebank Primary School">Roodebank Primary School</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="learner-grade" class="form-label">Grade</label>
+                        <!-- Updated to a dropdown menu with specific grades -->
+                        <select id="learner-grade" class="form-input" required>
+                            <option value="">Select Grade</option>
+                            <option value="R">R</option>
+                            <option value="1">1</option>
+                            <option value="2">2</option>
+                            <option value="3">3</option>
+                            <option value="4">4</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="learner-term" class="form-label">Term</label>
+                        <input type="text" id="learner-term" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="learner-target" class="form-label">Literacy Target (%)</label>
+                        <input type="number" id="learner-target" class="form-input" value="80" required>
+                    </div>
+                    <div>
+                        <label for="learner-actual" class="form-label">Literacy Actual (%)</label>
+                        <input type="number" id="learner-actual" class="form-input" required>
+                    </div>
+                </div>
+                <button type="submit" class="bg-blue-600 text-white px-6 py-3 rounded-md shadow-md hover:bg-blue-700 transition duration-300 ease-in-out">Add Learner Data</button>
+            </form>
+            <div class="table-container">
+                <table id="learner-table">
+                    <thead>
+                        <tr>
+                            <th>School Name</th>
+                            <th>Grade</th>
+                            <th>Term</th>
+                            <th>Literacy Target (%)</th>
+                            <th>Literacy Actual (%)</th>
+                            <th>Status (Literacy)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <!-- Dynamic content will be added here -->
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Teacher Performance (Final Scores) Section -->
+        <section class="bg-white rounded-xl shadow-lg p-6 sm:p-8">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-bold text-gray-800">Teacher Performance (Final Scores)</h2>
+                <button onclick="exportTableToCsv('teacher-final-table', 'teacher_performance.csv')" class="bg-green-600 text-white px-4 py-2 rounded-md shadow-md hover:bg-green-700 transition duration-300 ease-in-out">Export to Excel</button>
+            </div>
+            <form id="teacher-final-form" class="space-y-4 mb-8">
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div>
+                        <label for="teacher-school" class="form-label">School Name</label>
+                        <select id="teacher-school" class="form-input" required>
+                            <option value="">Select a School</option>
+                            <option value="Simuyembiwa Primary School">Simuyembiwa Primary School</option>
+                            <option value="Sizani Primary School">Sizani Primary School</option>
+                            <option value="Mantwani Primary School">Mantwani Primary School</option>
+                            <option value="Gijamphezeni Primary School">Gijamphezeni Primary School</option>
+                            <option value="Prince SJ Primary School">Prince SJ Primary School</option>
+                            <option value="Mathethe Primary School">Mathethe Primary School</option>
+                            <option value="Sakhe Primary School">Sakhe Primary School</option>
+                            <option value="Mpumelelo Primary School">Mpumelelo Primary School</option>
+                            <option value="Sidingulwazi Primary School">Sidingulwazi Primary School</option>
+                            <option value="SS Mshayisa Primary School">SS Mshayisa Primary School</option>
+                            <option value="PE Maziya Primary School">PE Maziya Primary School</option>
+                            <option value="Sasolia Primary School">Sasolia Primary School</option>
+                            <option value="Vukuzithathe Primary School">Vukuzithathe Primary School</option>
+                            <option value="Thorisong Primary School">Thorisong Primary School</option>
+                            <option value="Roodebank Primary School">Roodebank Primary School</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="teacher-name" class="form-label">Trainer Name</label>
+                        <select id="teacher-name" class="form-input" required>
+                            <option value="">Select a Trainer</option>
+                            <option value="Ayanda Phungula">Ayanda Phungula</option>
+                            <option value="Lethabo Mphela">Lethabo Mphela</option>
+                            <option value="Mpho Magongwa">Mpho Magongwa</option>
+                            <option value="Ntombizodwa Mtsweni">Ntombizodwa Mtsweni</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="planning-caps" class="form-label">Planning CAPS</label>
+                        <input type="number" id="planning-caps" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="prescribed-resources" class="form-label">Prescribed Resources</label>
+                        <input type="number" id="prescribed-resources" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="delivery" class="form-label">Delivery</label>
+                        <input type="number" id="delivery" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="continuous-assessment" class="form-label">Continuous Assessment</label>
+                        <input type="number" id="continuous-assessment" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="classroom-env" class="form-label">Classroom Env</label>
+                        <input type="number" id="classroom-env" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="tech-integration" class="form-label">Tech Integration</label>
+                        <input type="number" id="tech-integration" class="form-input" required>
+                    </div>
+                </div>
+                <button type="submit" class="bg-blue-600 text-white px-6 py-3 rounded-md shadow-md hover:bg-blue-700 transition duration-300 ease-in-out">Add Teacher Data</button>
+            </form>
+            <div class="table-container">
+                <table id="teacher-final-table">
+                    <thead>
+                        <tr>
+                            <th>School Name</th>
+                            <th>Trainer Name</th>
+                            <th>Planning CAPS</th>
+                            <th>Prescribed Resources</th>
+                            <th>Delivery</th>
+                            <th>Continuous Assessment</th>
+                            <th>Classroom Env</th>
+                            <th>Tech Integration</th>
+                            <th>Final Score</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <!-- Dynamic content will be added here -->
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Teacher Gaps Section -->
+        <section class="bg-white rounded-xl shadow-lg p-6 sm:p-8">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-bold text-gray-800">Teacher Gaps & Support</h2>
+                <button onclick="exportTableToCsv('gaps-table', 'teacher_gaps.csv')" class="bg-green-600 text-white px-4 py-2 rounded-md shadow-md hover:bg-green-700 transition duration-300 ease-in-out">Export to Excel</button>
+            </div>
+            <form id="gaps-form" class="space-y-4 mb-8">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                        <label for="gap-school-name" class="form-label">School Name</label>
+                        <select id="gap-school-name" class="form-input" required>
+                            <option value="">Select a School</option>
+                            <option value="Simuyembiwa Primary School">Simuyembiwa Primary School</option>
+                            <option value="Sizani Primary School">Sizani Primary School</option>
+                            <option value="Mantwani Primary School">Mantwani Primary School</option>
+                            <option value="Gijamphezeni Primary School">Gijamphezeni Primary School</option>
+                            <option value="Prince SJ Primary School">Prince SJ Primary School</option>
+                            <option value="Mathethe Primary School">Mathethe Primary School</option>
+                            <option value="Sakhe Primary School">Sakhe Primary School</option>
+                            <option value="Mpumelelo Primary School">Mpumelelo Primary School</option>
+                            <option value="Sidingulwazi Primary School">Sidingulwazi Primary School</option>
+                            <option value="SS Mshayisa Primary School">SS Mshayisa Primary School</option>
+                            <option value="PE Maziya Primary School">PE Maziya Primary School</option>
+                            <option value="Sasolia Primary School">Sasolia Primary School</option>
+                            <option value="Vukuzithathe Primary School">Vukuzithathe Primary School</option>
+                            <option value="Thorisong Primary School">Thorisong Primary School</option>
+                            <option value="Roodebank Primary School">Roodebank Primary School</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="gap-teacher-name" class="form-label">Trainer Name</label>
+                        <select id="gap-teacher-name" class="form-input" required>
+                            <option value="">Select a Trainer</option>
+                            <option value="Ayanda Phungula">Ayanda Phungula</option>
+                            <option value="Lethabo Mphela">Lethabo Mphela</option>
+                            <option value="Mpho Magongwa">Mpho Magongwa</option>
+                            <option value="Ntombizodwa Mtsweni">Ntombizodwa Mtsweni</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="identified-gap" class="form-label">Identified Gap</label>
+                        <input type="text" id="identified-gap" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="support-provided" class="form-label">Support Provided</label>
+                        <input type="text" id="support-provided" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="date-started" class="form-label">Date Support Started</label>
+                        <input type="date" id="date-started" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="date-reviewed" class="form-label">Date Reviewed</label>
+                        <input type="date" id="date-reviewed" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="pre-score" class="form-label">Pre-Support Score</label>
+                        <input type="number" id="pre-score" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="post-score" class="form-label">Post-Support Score</label>
+                        <input type="number" id="post-score" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="improvement-percent" class="form-label">Improvement (%)</label>
+                        <input type="number" id="improvement-percent" class="form-input" required>
+                    </div>
+                    <div>
+                        <label for="gap-status" class="form-label">Status</label>
+                        <input type="text" id="gap-status" class="form-input" required>
+                    </div>
+                </div>
+                <button type="submit" class="bg-blue-600 text-white px-6 py-3 rounded-md shadow-md hover:bg-blue-700 transition duration-300 ease-in-out">Add Gap Data</button>
+            </form>
+            <div class="table-container">
+                <table id="gaps-table">
+                    <thead>
+                        <tr>
+                            <th>School Name</th>
+                            <th>Trainer Name</th>
+                            <th>Identified Gap</th>
+                            <th>Support Provided</th>
+                            <th>Date Support Started</th>
+                            <th>Date Reviewed</th>
+                            <th>Pre-Support Score</th>
+                            <th>Post-Support Score</th>
+                            <th>Improvement (%)</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <!-- Dynamic content will be added here -->
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+</body>
+</html>
